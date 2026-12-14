@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Theta Remote</string>
+    <string name="gallery">Galerie</string>
+    <string name="connect">Verbinden</string>
+    <string name="wifi">WLAN</string>
+    <string name="photo">Foto</string>
+    <string name="video">Video</string>
+    <string name="shoot">Auslösen</string>
+    <string name="reload">Aktualisieren</string>
+    <string name="download_all">Alle laden</string>
+</resources>
