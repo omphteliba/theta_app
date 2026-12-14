@@ -18,3 +18,7 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 Hinweis: Theta S und SC speichern Videos als Dual-Fisheye; zum Zusammenfügen („Stitching“)
 die RICOH-Desktop-App verwenden. Fotos werden schon in der Kamera zusammengefügt.
+
+## Lizenz
+
+MIT – siehe [LICENSE](LICENSE).
