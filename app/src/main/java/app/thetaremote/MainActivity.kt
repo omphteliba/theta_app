@@ -45,6 +45,13 @@ class MainActivity : Activity(), Theta.WifiListener {
     private var recStart = 0L
     private var resumed = false
     private var ignoreModeChange = false
+    private var exposure: ThetaClient.Exposure? = null
+    private var exposureSupport: ThetaClient.ExposureSupport? = null
+    private lateinit var exposureBar: View
+    private lateinit var btnEv: Button
+    private lateinit var btnWb: Button
+    private lateinit var btnFilter: Button
+    private lateinit var btnProgram: Button
 
     // Live preview runs on its own thread; bumping the generation stops it.
     @Volatile private var previewGen = 0
@@ -120,6 +127,15 @@ class MainActivity : Activity(), Theta.WifiListener {
         }
         btnGallery.setOnClickListener { startActivity(Intent(this, GalleryActivity::class.java)) }
         shutter.setOnClickListener { onShutter() }
+        exposureBar = findViewById(R.id.exposureBar)
+        btnEv = findViewById(R.id.btnEv)
+        btnWb = findViewById(R.id.btnWb)
+        btnFilter = findViewById(R.id.btnFilter)
+        btnProgram = findViewById(R.id.btnProgram)
+        btnEv.setOnClickListener { pickCompensation() }
+        btnWb.setOnClickListener { pickWhiteBalance() }
+        btnFilter.setOnClickListener { pickFilter() }
+        btnProgram.setOnClickListener { showProgramDialog() }
         modeGroup.setOnCheckedChangeListener { _, id ->
             val video = id == R.id.modeVideo
             if (!ignoreModeChange && video != videoMode) changeMode(video)
@@ -157,12 +173,20 @@ class MainActivity : Activity(), Theta.WifiListener {
     }
 
     override fun onWifiLost() {
+        android.util.Log.i("ThetaRemote", "camera wifi lost")
         main.post {
             if (isDestroyed) return@post
             stopPreview()
             setRecording(false)
             camInfo.text = "Keine Kamera verbunden"
-            setStatus("Kamera-WLAN getrennt. Kamera an? Dann „Verbinden“ drücken.")
+            if (Theta.passwordChangePending) {
+                // The camera now uses the new password: ask Android for the network with it.
+                Theta.passwordChangePending = false
+                Theta.restartWifi(this)
+                setStatus("Kamera-WLAN aus. Jetzt WLAN-Taste wieder drücken – die App verbindet sich mit dem neuen Passwort.")
+            } else {
+                setStatus("Kamera-WLAN getrennt. Kamera an? Dann „Verbinden“ drücken.")
+            }
             updateUi()
         }
     }
@@ -170,7 +194,10 @@ class MainActivity : Activity(), Theta.WifiListener {
     override fun onWifiUnavailable() {
         main.post {
             if (isDestroyed) return@post
-            setStatus("Kamera-WLAN „${Theta.savedSsid(this)}“ nicht gefunden.\nKamera einschalten, WLAN-Taste drücken, dann „Verbinden“.")
+            setStatus(
+                "Kamera-WLAN „${Theta.savedSsid(this)}“ nicht gefunden.\nKamera einschalten, WLAN-Taste drücken, dann „Verbinden“. " +
+                    "Stimmt das Passwort nicht, unter „WLAN“ eintragen."
+            )
         }
     }
 
@@ -190,17 +217,28 @@ class MainActivity : Activity(), Theta.WifiListener {
             hint = "THETAXS00123456.OSC"
             setText(prefill ?: Theta.savedSsid(this@MainActivity) ?: "")
         }
+        val pwInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setSingleLine()
+            hint = "Passwort – leer = Werkspasswort"
+            Theta.savedSsid(this@MainActivity)
+                ?.takeIf { Theta.hasCustomPassword(this@MainActivity, it) }
+                ?.let { setText(Theta.wifiPassword(this@MainActivity, it)) }
+        }
         val pad = (20 * resources.displayMetrics.density).toInt()
-        val box = android.widget.FrameLayout(this).apply {
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
             addView(input)
+            addView(pwInput)
         }
         val message = if (afterConnect) {
             "Soll sich die App künftig selbst mit der Kamera verbinden? Android hält die Verbindung dann, " +
-                "auch wenn ein anderes WLAN in Reichweite ist. Android fragt dafür einmal nach.\n\nNetzwerkname der Kamera:"
+                "auch wenn ein anderes WLAN in Reichweite ist. Android fragt dafür einmal nach.\n\n" +
+                "Netzwerkname der Kamera und – nur wenn du es geändert hast – das Passwort:"
         } else {
             "Netzwerkname der Kamera (steht unten auf der Kamera bzw. in den WLAN-Einstellungen). " +
-                "Das Passwort ermittelt die App selbst aus den Ziffern."
+                "Das Passwort leer lassen, solange es das Werkspasswort ist (die Ziffern im Namen)."
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("Kamera-WLAN")
@@ -225,9 +263,16 @@ class MainActivity : Activity(), Theta.WifiListener {
                     input.error = "Name muss auf die Ziffern der Seriennummer enden, z. B. THETAXS00123456.OSC"
                     return@setOnClickListener
                 }
+                val pw = pwInput.text.toString().ifEmpty { null }
+                if (pw != null && !Theta.isValidPassword(pw)) {
+                    pwInput.error = "8–63 Zeichen, keine Umlaute"
+                    return@setOnClickListener
+                }
                 dialog.dismiss()
-                val changed = ssid != Theta.savedSsid(this)
+                val changed = ssid != Theta.savedSsid(this) ||
+                    (pw ?: Theta.passwordFor(ssid)) != Theta.wifiPassword(this, ssid)
                 Theta.saveSsid(this, ssid)
+                Theta.saveWifiPassword(this, ssid, pw)
                 // Already talking to the camera: switch to the dedicated request on the next start
                 // instead of dropping the working connection now.
                 if (changed && !client.connected) {
@@ -315,6 +360,15 @@ class MainActivity : Activity(), Theta.WifiListener {
             setPadding(pad - 8, pad / 2, pad, 0)
             addView(auto)
         }
+        val review = android.widget.CheckBox(this).apply {
+            text = "Nach jeder Aufnahme Kontrollbild zeigen"
+            isChecked = Theta.reviewAfterShot(this@MainActivity)
+            setPadding(paddingLeft, pad / 2, paddingRight, pad / 2)
+        }
+        val reviewBox = android.widget.FrameLayout(this).apply {
+            setPadding(pad - 8, 0, pad, 0)
+            addView(review)
+        }
         val (sleepView, sleepValue) = group("Ruhezustand nach", listOf(n, 180, 300, 600), mine.sleepDelay)
         val (offView, offValue) = group("Ausschalten nach", listOf(n, 600, 1800, 3600), mine.offDelay)
         val content = android.widget.LinearLayout(this).apply {
@@ -326,6 +380,7 @@ class MainActivity : Activity(), Theta.WifiListener {
             })
             addView(sleepView)
             addView(offView)
+            addView(reviewBox)
         }
         AlertDialog.Builder(this)
             .setTitle("Kamera-Einstellungen")
@@ -336,6 +391,7 @@ class MainActivity : Activity(), Theta.WifiListener {
             )
             .setView(android.widget.ScrollView(this).apply { addView(content) })
             .setPositiveButton("Übernehmen") { _, _ ->
+                Theta.setReviewAfterShot(this, review.isChecked)
                 Theta.setAutoPower(this, auto.isChecked)
                 Theta.saveBatterySettings(this, ThetaClient.PowerSettings(sleepValue(), offValue()))
                 runCamera(
@@ -352,7 +408,77 @@ class MainActivity : Activity(), Theta.WifiListener {
                 )
             }
             .setNegativeButton("Abbrechen", null)
+            .setNeutralButton("WLAN-Passwort …") { _, _ -> showPasswordDialog() }
             .show()
+    }
+
+    /** Changes the password of the camera's Wi-Fi and stores it for the automatic connection. */
+    private fun showPasswordDialog() {
+        val ssid = Theta.savedSsid(this) ?: Theta.guessSsid(client.model, client.serial)
+        val factory = ssid?.let { Theta.passwordFor(it) }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setSingleLine()
+            hint = "Neues Passwort (8–63 Zeichen)"
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val box = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Kamera-WLAN-Passwort")
+            .setMessage(
+                "Das neue Passwort gilt, sobald du das WLAN der Kamera mit der WLAN-Taste aus- und wieder einschaltest.\n\n" +
+                    "Vergessen? WLAN-Taste und Modus-Taste zusammen über 7 Sekunden halten – dann gilt wieder das " +
+                    "Werkspasswort" + (factory?.let { " ($it)" } ?: "") + "."
+            )
+            .setView(box)
+            .setPositiveButton("Ändern", null)
+            .setNegativeButton("Abbrechen", null)
+            .apply { if (factory != null) setNeutralButton("Werkspasswort", null) }
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { input.setText(factory) }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pw = input.text.toString()
+                if (!Theta.isValidPassword(pw)) {
+                    input.error = "8–63 Zeichen, nur Buchstaben ohne Umlaute, Ziffern und Satzzeichen"
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                changeWifiPassword(pw)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun changeWifiPassword(pw: String) {
+        runCamera(
+            "Ändere WLAN-Passwort …",
+            work = { client.setWifiPassword(pw) },
+            done = {
+                val saved = Theta.savedSsid(this)
+                if (saved != null) {
+                    Theta.saveWifiPassword(this, saved, pw)
+                    Theta.passwordChangePending = true
+                }
+                setStatus("Neues WLAN-Passwort gesetzt. Gilt nach WLAN aus/an an der Kamera.")
+                AlertDialog.Builder(this)
+                    .setTitle("Passwort geändert")
+                    .setMessage(
+                        "Jetzt an der Kamera die WLAN-Taste drücken (WLAN aus) und noch einmal drücken (WLAN an).\n\n" +
+                            if (saved != null) {
+                                "Die App verbindet sich danach selbst mit dem neuen Passwort. Android fragt dabei eventuell noch einmal nach."
+                            } else {
+                                "Danach in den Android-WLAN-Einstellungen das Kamera-WLAN „vergessen“ und mit dem neuen Passwort neu verbinden. " +
+                                    "Bequemer: unter „WLAN“ den Netzwerknamen und das Passwort eintragen, dann verbindet sich die App selbst."
+                            }
+                    )
+                    .setPositiveButton("OK", null)
+                    .show()
+            },
+        )
     }
 
     // ----------------------------------------------------------------- UI
@@ -376,6 +502,245 @@ class MainActivity : Activity(), Theta.WifiListener {
         recIndicator.visibility = if (recording) View.VISIBLE else View.GONE
         if (!client.connected || videoMode) preview.setBitmap(null)
         viewHint.visibility = if (client.connected && !videoMode) View.VISIBLE else View.GONE
+        updateExposureBar()
+    }
+
+    // ------------------------------------------------------------- Exposure
+
+    private fun shutterLabel(s: Double): String = when {
+        s <= 0 -> "Auto"
+        s >= 0.3 -> formatNumber(s) + " s"
+        else -> "1/" + Math.round(1 / s)
+    }
+
+    private fun formatNumber(v: Double): String =
+        if (v == Math.floor(v)) v.toLong().toString() else String.format(java.util.Locale.GERMANY, "%.1f", v)
+
+    private fun evLabel(ev: Double): String = when {
+        Math.abs(ev) < 0.05 -> "±0 EV"
+        else -> (if (ev > 0) "+" else "−") + formatNumber(Math.abs(ev)) + " EV"
+    }
+
+    private val wbNames = linkedMapOf(
+        "auto" to "Automatisch",
+        "daylight" to "Tageslicht",
+        "shade" to "Schatten",
+        "cloudy-daylight" to "Bewölkt",
+        "incandescent" to "Glühlampe 1",
+        "_warmWhiteFluorescent" to "Glühlampe 2",
+        "_dayLightFluorescent" to "Leuchtstoff Tageslicht",
+        "_dayWhiteFluorescent" to "Leuchtstoff Neutralweiß",
+        "fluorescent" to "Leuchtstoff Weiß",
+        "_bulbFluorescent" to "Leuchtstoff Warmweiß",
+    )
+
+    private val wbShort = mapOf(
+        "auto" to "WB Auto",
+        "daylight" to "Sonne",
+        "shade" to "Schatten",
+        "cloudy-daylight" to "Wolken",
+        "incandescent" to "Glühl. 1",
+        "_warmWhiteFluorescent" to "Glühl. 2",
+        "_dayLightFluorescent" to "Leuchtst. T",
+        "_dayWhiteFluorescent" to "Leuchtst. N",
+        "fluorescent" to "Leuchtst. W",
+        "_bulbFluorescent" to "Leuchtst. WW",
+    )
+
+    private val filterNames = mapOf(
+        "off" to "Aus",
+        "DR Comp" to "DR-Korrektur (Kontrast)",
+        "Noise Reduction" to "Rauschreduzierung",
+        "hdr" to "HDR (Stativ)",
+        "Hh hdr" to "HDR aus der Hand",
+    )
+
+    private val filterShort = mapOf(
+        "off" to "Filter aus",
+        "DR Comp" to "DR-Korr.",
+        "Noise Reduction" to "Rauschred.",
+        "hdr" to "HDR",
+        "Hh hdr" to "HDR Hand",
+    )
+
+    private val programNames = mapOf(
+        2 to "Automatik",
+        4 to "Zeitvorwahl",
+        9 to "ISO-Vorwahl",
+        1 to "Manuell",
+    )
+
+    private fun programLabel(e: ThetaClient.Exposure): String = when (e.program) {
+        1 -> "M ${shutterLabel(e.shutter)}"
+        4 -> "Zeit ${shutterLabel(e.shutter)}"
+        9 -> "ISO ${e.iso}"
+        else -> "Auto"
+    }
+
+    private fun updateExposureBar() {
+        val e = exposure
+        exposureBar.visibility = if (client.connected && !videoMode && e != null) View.VISIBLE else View.GONE
+        if (e == null) return
+        val ok = client.connected && !busy && !recording
+        btnEv.text = if (e.program == 1) "EV –" else evLabel(e.compensation)
+        btnWb.text = wbShort[e.whiteBalance] ?: e.whiteBalance
+        btnFilter.text = filterShort[e.filter] ?: e.filter
+        btnProgram.text = programLabel(e)
+        btnEv.isEnabled = ok && e.program != 1 // manual: the camera fixes EV at 0
+        btnWb.isEnabled = ok
+        btnFilter.isEnabled = ok
+        btnProgram.isEnabled = ok
+    }
+
+    /** Runs a camera change and reads the exposure back, because the camera may adjust other values. */
+    private fun changeExposure(label: String, work: () -> Unit) {
+        runCamera(
+            label,
+            work = {
+                work()
+                client.getExposure()
+            },
+            done = { e ->
+                exposure = e
+                setStatus(exposureSummary(e))
+                updateExposureBar()
+            },
+        )
+    }
+
+    private fun exposureSummary(e: ThetaClient.Exposure): String {
+        val parts = mutableListOf(programNames[e.program] ?: "Programm ${e.program}")
+        if (e.program == 1 || e.program == 4) parts += shutterLabel(e.shutter)
+        if (e.program == 1 || e.program == 9) parts += "ISO ${e.iso}"
+        if (e.program != 1) parts += evLabel(e.compensation)
+        parts += "WB " + (wbNames[e.whiteBalance] ?: e.whiteBalance)
+        if (e.filter != "off") parts += "Filter " + (filterNames[e.filter] ?: e.filter)
+        return parts.joinToString(" · ")
+    }
+
+    private fun <T> pick(title: String, values: List<T>, current: T, label: (T) -> String, apply: (T) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(values.map(label).toTypedArray(), values.indexOf(current)) { d, i ->
+                d.dismiss()
+                if (values[i] != current) apply(values[i])
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun pickCompensation() {
+        val e = exposure ?: return
+        val values = exposureSupport?.compensation ?: return
+        val current = values.minByOrNull { Math.abs(it - e.compensation) } ?: 0.0
+        pick("Belichtungskorrektur", values, current, ::evLabel) { v ->
+            changeExposure("Setze Korrektur …") { client.setOption("exposureCompensation", v) }
+        }
+    }
+
+    private fun pickWhiteBalance() {
+        val e = exposure ?: return
+        val values = exposureSupport?.whiteBalance ?: return
+        pick("Weißabgleich", values, e.whiteBalance, { wbNames[it] ?: it }) { v ->
+            changeExposure("Setze Weißabgleich …") { client.setOption("whiteBalance", v) }
+        }
+    }
+
+    private fun pickFilter() {
+        val e = exposure ?: return
+        val values = exposureSupport?.filter ?: return
+        pick("Filter", values, e.filter, { filterNames[it] ?: it }) { v ->
+            if (v != "off" && e.program != 2) {
+                Toast.makeText(this, "Mit Filter belichtet die Kamera automatisch", Toast.LENGTH_LONG).show()
+            }
+            changeExposure("Setze Filter …") { client.setOption("_filter", v) }
+        }
+    }
+
+    /** Exposure program with shutter speed and ISO; manual allows long exposures up to 60 s. */
+    private fun showProgramDialog() {
+        val e = exposure ?: return
+        val sup = exposureSupport ?: return
+        val pad = (20 * resources.displayMetrics.density).toInt()
+
+        val programs = sup.programs.sortedBy { listOf(2, 4, 9, 1).indexOf(it) }
+        val rg = RadioGroup(this)
+        val programIds = programs.associateWith { p ->
+            RadioButton(this).apply {
+                id = View.generateViewId()
+                text = programNames[p] ?: "Programm $p"
+            }.also { rg.addView(it) }.id
+        }
+        rg.check(programIds[e.program] ?: programIds.values.first())
+
+        fun spinner(items: List<String>, selected: Int) = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+            setSelection(selected.coerceIn(0, items.size - 1))
+        }
+
+        // Shutter priority only goes up to 1/8 s; manual uses the full list.
+        val allShutter = sup.shutter.sorted()
+        val prioShutter = allShutter.filter { it <= 0.125 + 1e-6 }
+        fun nearest(list: List<Double>, v: Double, fallback: Double) =
+            list.indices.minByOrNull { Math.abs(list[it] - (if (v > 0) v else fallback)) } ?: 0
+
+        val shutterSpin = spinner(allShutter.map(::shutterLabel), nearest(allShutter, e.shutter, 1.0 / 125))
+        val isoSpin = spinner(sup.iso.map { "ISO $it" }, sup.iso.indexOf(if (e.iso > 0) e.iso else 100).coerceAtLeast(0))
+
+        val shutterRow = TextView(this).apply { text = "Verschlusszeit" }
+        val isoRow = TextView(this).apply { text = "ISO" }
+        val hint = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFFAAAAAA.toInt())
+        }
+
+        fun refresh() {
+            val p = programs.firstOrNull { programIds[it] == rg.checkedRadioButtonId } ?: 2
+            val shutterOn = p == 1 || p == 4
+            val isoOn = p == 1 || p == 9
+            // Keep the chosen speed when switching lists, clamped to what the program allows.
+            val list = if (p == 4) prioShutter else allShutter
+            val currentLabel = shutterSpin.selectedItem as? String
+            val currentValue = allShutter.firstOrNull { shutterLabel(it) == currentLabel } ?: (1.0 / 125)
+            shutterSpin.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, list.map(::shutterLabel))
+            shutterSpin.setSelection(nearest(list, currentValue, 1.0 / 125))
+            shutterSpin.isEnabled = shutterOn
+            isoSpin.isEnabled = isoOn
+            shutterRow.alpha = if (shutterOn) 1f else 0.4f
+            isoRow.alpha = if (isoOn) 1f else 0.4f
+            hint.text = when (p) {
+                1 -> "Langzeit ab etwa 1 s nur mit Stativ. Die Kamera rechnet danach etwa genauso lange (Rauschunterdrückung). " +
+                    "Belichtungskorrektur ist im manuellen Modus aus."
+                4 -> "Die Kamera wählt die ISO passend zur Zeit. Längste Zeit: 1/8 s."
+                9 -> "Die Kamera wählt die Verschlusszeit passend zur ISO."
+                else -> "Die Kamera wählt Zeit und ISO selbst."
+            }
+        }
+        rg.setOnCheckedChangeListener { _, _ -> refresh() }
+        refresh()
+
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(rg)
+            addView(shutterRow.apply { setPadding(0, pad / 2, 0, 0) })
+            addView(shutterSpin)
+            addView(isoRow.apply { setPadding(0, pad / 2, 0, 0) })
+            addView(isoSpin)
+            addView(hint.apply { setPadding(0, pad / 2, 0, 0) })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Belichtungsprogramm")
+            .setView(android.widget.ScrollView(this).apply { addView(content) })
+            .setPositiveButton("Übernehmen") { _, _ ->
+                val p = programs.firstOrNull { programIds[it] == rg.checkedRadioButtonId } ?: 2
+                val list = if (p == 4) prioShutter else allShutter
+                val shutterValue = list.getOrNull(shutterSpin.selectedItemPosition) ?: (1.0 / 125)
+                val isoValue = sup.iso.getOrNull(isoSpin.selectedItemPosition) ?: 100
+                changeExposure("Setze Belichtung …") { client.setProgram(p, isoValue, shutterValue) }
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
     }
 
     private fun showCamInfo(power: ThetaClient.PowerState?) {
@@ -391,7 +756,10 @@ class MainActivity : Activity(), Theta.WifiListener {
      */
     private fun refreshCamInfo() {
         Theta.commands.execute {
-            val power = runCatching { client.powerState() }.getOrNull()
+            val power = runCatching { client.powerState() }
+                .onFailure { android.util.Log.w("ThetaRemote", "power check failed: $it") }
+                .getOrNull()
+            if (power != null) android.util.Log.i("ThetaRemote", "power check: $power")
             val changed = runCatching { Theta.applyPowerPolicy(applicationContext, power) }.getOrNull()
             main.post {
                 if (!client.connected || isDestroyed) return@post
@@ -468,6 +836,8 @@ class MainActivity : Activity(), Theta.WifiListener {
         val recording: Boolean,
         val power: ThetaClient.PowerState?,
         val powerChange: ThetaClient.PowerSettings?,
+        val exposure: ThetaClient.Exposure?,
+        val support: ThetaClient.ExposureSupport?,
     )
 
     private fun connect() {
@@ -487,10 +857,21 @@ class MainActivity : Activity(), Theta.WifiListener {
                 }
                 val power = runCatching { client.powerState() }.getOrNull()
                 android.util.Log.i("ThetaRemote", "power state: $power")
+                // Diagnosis: what the camera kept from the last session, before the policy touches it.
+                runCatching { client.getPowerSettings() }
+                    .onSuccess { android.util.Log.i("ThetaRemote", "camera settings at connect: $it") }
                 val change = runCatching { Theta.applyPowerPolicy(applicationContext, power) }.getOrNull()
-                CamState(client.isVideoMode(), client.isRecording(), power, change)
+                val video = client.isVideoMode()
+                val exp = runCatching { client.getExposure() }
+                    .onFailure { android.util.Log.w("ThetaRemote", "exposure read failed", it) }
+                    .getOrNull()
+                val sup = runCatching { client.getExposureSupport() }.getOrNull()
+                android.util.Log.i("ThetaRemote", "exposure: $exp, support: $sup")
+                CamState(video, client.isRecording(), power, change, exp, sup)
             },
             done = { st ->
+                exposure = st.exposure
+                exposureSupport = st.support
                 videoMode = st.video
                 ignoreModeChange = true
                 modeGroup.check(if (st.video) R.id.modeVideo else R.id.modePhoto)
@@ -512,8 +893,12 @@ class MainActivity : Activity(), Theta.WifiListener {
         stopPreview()
         runCamera(
             if (video) "Wechsle zu Video …" else "Wechsle zu Foto …",
-            work = { client.setVideoMode(video) },
-            done = {
+            work = {
+                client.setVideoMode(video)
+                if (video) null else runCatching { client.getExposure() }.getOrNull()
+            },
+            done = { exp ->
+                if (exp != null) exposure = exp
                 videoMode = video
                 setStatus(if (video) "Videomodus (keine Live-Vorschau bei Theta S/SC)" else "Fotomodus")
                 if (!video) startPreview()
@@ -532,13 +917,27 @@ class MainActivity : Activity(), Theta.WifiListener {
         when {
             !videoMode -> {
                 stopPreview()
+                val e = exposure
+                // Long exposures: the camera exposes, then needs about as long again for noise reduction.
+                val longSec = if (e?.program == 1 && e.shutter >= 1) e.shutter else 0.0
+                val slow = longSec > 0 || e?.filter?.contains("hdr", ignoreCase = true) == true
                 runCamera(
-                    "Foto wird aufgenommen …",
-                    work = { client.takePicture() },
+                    when {
+                        longSec > 0 -> "Langzeitbelichtung ${shutterLabel(longSec)} … Kamera nicht bewegen"
+                        slow -> "HDR-Aufnahme … Kamera nicht bewegen"
+                        else -> "Foto wird aufgenommen …"
+                    },
+                    work = { client.takePicture(timeoutMs = 90_000 + (longSec * 3_000).toLong()) },
                     done = { file ->
-                        setStatus("Foto gespeichert: ${file.substringAfterLast('/')}")
-                        Toast.makeText(this, "Foto aufgenommen", Toast.LENGTH_SHORT).show()
-                        startPreview()
+                        val name = file.substringAfterLast('/')
+                        setStatus("Foto gespeichert: $name")
+                        if (Theta.reviewAfterShot(this) && file.isNotEmpty()) {
+                            // The viewer loads the full photo; the preview restarts when we come back.
+                            startActivity(ViewerActivity.intent(this, ThetaFile(name, file, 0, "")))
+                        } else {
+                            Toast.makeText(this, "Foto aufgenommen", Toast.LENGTH_SHORT).show()
+                            startPreview()
+                        }
                     },
                     failed = { startPreview() },
                 )

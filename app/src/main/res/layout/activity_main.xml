@@ -89,12 +89,27 @@
             android:text="@string/video" />
     </RadioGroup>
 
+    <!-- Exposure bar: photo mode only (the THETA S has no exposure settings for video). -->
+    <LinearLayout
+        android:id="@+id/exposureBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
+
+        <Button android:id="@+id/btnEv" style="@style/ExpButton" android:text="±0 EV" />
+        <Button android:id="@+id/btnWb" style="@style/ExpButton" android:text="WB Auto" />
+        <Button android:id="@+id/btnFilter" style="@style/ExpButton" android:text="Filter aus" />
+        <Button android:id="@+id/btnProgram" style="@style/ExpButton" android:text="Auto" />
+    </LinearLayout>
+
     <Button
         android:id="@+id/shutter"
         android:layout_width="88dp"
         android:layout_height="88dp"
         android:layout_gravity="center_horizontal"
-        android:layout_margin="16dp"
+        android:layout_margin="12dp"
         android:background="@drawable/shutter"
         android:contentDescription="@string/shoot"
         android:enabled="false" />

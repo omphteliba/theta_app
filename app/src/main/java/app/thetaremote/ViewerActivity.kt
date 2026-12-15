@@ -71,7 +71,8 @@ class ViewerActivity : Activity() {
 
     private fun updateTitle() {
         val saved = if (Theta.isSaved(this, file)) "  ✓ auf dem Handy" else ""
-        status.text = "${file.name}  ·  ${formatSize(file.size)}$saved"
+        val size = if (file.size > 0) formatSize(file.size) else "lädt …"
+        status.text = "${file.name}  ·  $size$saved"
     }
 
     private fun load() {
@@ -92,6 +93,11 @@ class ViewerActivity : Activity() {
                 loading.visibility = View.GONE
                 result.onSuccess { (bytes, bmp): Pair<ByteArray, Bitmap> ->
                     jpeg = bytes
+                    // Opened right after a shot the size is not known in advance.
+                    if (file.size <= 0) {
+                        file = file.copy(size = bytes.size.toLong())
+                        updateTitle()
+                    }
                     pano.setBitmap(bmp)
                     btnSave.isEnabled = true
                     if (Theta.isSaved(this, file)) btnSave.text = "Nochmal aufs Handy laden"

@@ -51,12 +51,44 @@ object Theta {
 
     fun isValidSsid(ssid: String): Boolean = passwordFor(ssid).length >= 8
 
+    /** Password the app uses for [ssid]: one the user set, otherwise the factory default (digits). */
+    fun wifiPassword(context: Context, ssid: String): String =
+        prefs(context).getString("pw:$ssid", null) ?: passwordFor(ssid)
+
+    /** True if a password other than the factory default is stored for [ssid]. */
+    fun hasCustomPassword(context: Context, ssid: String): Boolean = prefs(context).contains("pw:$ssid")
+
+    /** Stores the password for [ssid]; null or the factory default removes the entry. */
+    fun saveWifiPassword(context: Context, ssid: String, password: String?) {
+        prefs(context).edit().apply {
+            if (password == null || password == passwordFor(ssid)) remove("pw:$ssid") else putString("pw:$ssid", password)
+        }.apply()
+    }
+
+    /** The camera accepts 8–63 printable ASCII characters (WPA2 passphrase). */
+    fun isValidPassword(password: String): Boolean =
+        password.length in 8..63 && password.all { it in ' '..'~' }
+
+    /**
+     * Set after the camera accepted a new password: the camera switches to it
+     * only when its Wi-Fi goes off, so the network request is rebuilt with the
+     * new password the next time the connection drops.
+     */
+    @Volatile var passwordChangePending = false
+
     /** Best guess of the network name from the serial number (THETA S: "THETAXS" + serial + ".OSC"). */
     fun guessSsid(model: String, serial: String): String? {
         val digits = serial.filter { it.isDigit() }
         if (digits.length < 8) return null
         return if (model.trim().endsWith("THETA S")) "THETAXS$digits.OSC" else "THETA$digits.OSC"
     }
+
+    // ---- Review after a shot
+
+    /** Show each new photo in full resolution right after it was taken. */
+    fun reviewAfterShot(context: Context): Boolean = prefs(context).getBoolean("review", true)
+
+    fun setReviewAfterShot(context: Context, on: Boolean) = prefs(context).edit().putBoolean("review", on).apply()
 
     // ---- Automatic power settings
 
@@ -126,7 +158,7 @@ object Theta {
             builder.setNetworkSpecifier(
                 WifiNetworkSpecifier.Builder()
                     .setSsid(ssid)
-                    .setWpa2Passphrase(passwordFor(ssid))
+                    .setWpa2Passphrase(wifiPassword(context, ssid))
                     .build(),
             )
         }

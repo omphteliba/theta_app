@@ -2,8 +2,16 @@
 
 Android-Fernbedienung für RICOH THETA S / SC (Open Spherical Camera API v2.0 / v2.1, automatisch erkannt).
 
-Funktionen: Foto auslösen, Video starten/stoppen, Live-Vorschau (Fotomodus), Dateien auflisten und
-nach `Bilder/Theta` bzw. `Filme/Theta` herunterladen.
+Funktionen:
+- Foto auslösen, Video starten/stoppen, Live-Vorschau als 360°-Ansicht mit Zoom (Fotomodus)
+- Belichtung: Korrektur (±2 EV), Weißabgleich, Filter (HDR, Rauschreduzierung, DR-Korrektur),
+  Programme Automatik / Zeitvorwahl / ISO-Vorwahl / Manuell mit Langzeitbelichtung bis 60 s
+- Kontrollbild in voller Auflösung nach jeder Aufnahme (abschaltbar)
+- Dateien auflisten und nach `Bilder/Theta` bzw. `Filme/Theta` herunterladen
+- Verbindet sich selbst mit dem Kamera-WLAN; WLAN-Passwort der Kamera änderbar
+- Am Netzteil schaltet sich die Kamera nicht mehr ab (Ruhezustand/Ausschalten automatisch auf „Nie“)
+
+Einstellungen: auf die grüne Info-Zeile tippen.
 
 ## Benutzung
 1. Kamera einschalten, WLAN-Taste drücken.

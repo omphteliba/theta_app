@@ -41,6 +41,15 @@ class ThetaClient(private val base: String = "http://192.168.1.1") {
     companion object {
         /** THETA S/SC value for "never" in sleepDelay / offDelay. */
         const val NEVER = 65535
+
+        /** THETA S shutter speeds in seconds (manual: all; shutter priority: up to 1/8 s). */
+        val S_SHUTTER = listOf(
+            0.00015625, 0.0002, 0.00025, 0.0003125, 0.0004, 0.0005, 0.000625, 0.0008, 0.001, 0.00125,
+            0.0015625, 0.002, 0.0025, 0.003125, 0.004, 0.005, 0.00625, 0.008, 0.01, 0.0125, 0.01666666,
+            0.02, 0.025, 0.03333333, 0.04, 0.05, 0.06666666, 0.07692307, 0.1, 0.125, 0.16666666, 0.2,
+            0.25, 0.33333333, 0.4, 0.5, 0.625, 0.76923076, 1.0, 1.3, 1.6, 2.0, 2.5, 3.2, 4.0, 5.0, 6.0,
+            8.0, 10.0, 13.0, 15.0, 20.0, 25.0, 30.0, 60.0,
+        )
     }
 
     var model: String = ""
@@ -219,6 +228,94 @@ class ThetaClient(private val base: String = "http://192.168.1.1") {
     }
 
     /**
+     * Sets the password of the camera's own Wi-Fi (direct mode). The camera
+     * accepts 8–63 printable ASCII characters and cannot report the value back.
+     * It takes effect only after the camera's Wi-Fi was switched off and on.
+     */
+    fun setWifiPassword(password: String) {
+        command("camera.setOptions", JSONObject().put("options", JSONObject().put("wifiPassword", password)))
+    }
+
+    // ------------------------------------------------------------ Exposure
+
+    /**
+     * Photo exposure settings. [program]: 1 manual, 2 auto, 4 shutter priority,
+     * 9 ISO priority. [iso] and [shutter] are 0 when the camera chooses them.
+     */
+    data class Exposure(
+        val program: Int,
+        val compensation: Double,
+        val iso: Int,
+        val shutter: Double,
+        val whiteBalance: String,
+        val filter: String,
+    )
+
+    /** Values the camera offers; falls back to the THETA S lists from the API reference. */
+    data class ExposureSupport(
+        val programs: List<Int>,
+        val compensation: List<Double>,
+        val iso: List<Int>,
+        val shutter: List<Double>,
+        val whiteBalance: List<String>,
+        val filter: List<String>,
+    )
+
+    private val exposureNames = listOf("exposureProgram", "exposureCompensation", "iso", "shutterSpeed", "whiteBalance", "_filter")
+
+    private fun getOptions(names: List<String>): JSONObject =
+        command("camera.getOptions", JSONObject().put("optionNames", JSONArray(names)))
+            .getJSONObject("results").getJSONObject("options")
+
+    fun getExposure(): Exposure {
+        val o = getOptions(exposureNames)
+        return Exposure(
+            program = o.optInt("exposureProgram", 2),
+            compensation = o.optDouble("exposureCompensation", 0.0).let { if (it.isNaN()) 0.0 else it },
+            iso = o.optInt("iso", 0),
+            shutter = o.optDouble("shutterSpeed", 0.0).let { if (it.isNaN()) 0.0 else it },
+            whiteBalance = o.optString("whiteBalance", "auto"),
+            filter = o.optString("_filter", "off"),
+        )
+    }
+
+    fun getExposureSupport(): ExposureSupport {
+        val o = runCatching { getOptions(exposureNames.map { it + "Support" }) }.getOrDefault(JSONObject())
+        fun ints(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.optInt(it) } }
+        fun doubles(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.optDouble(it) } }
+        fun strings(name: String) = o.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.optString(it) } }
+        return ExposureSupport(
+            programs = ints("exposureProgramSupport")?.filter { it in listOf(1, 2, 4, 9) }?.takeIf { it.isNotEmpty() } ?: listOf(2, 4, 9, 1),
+            compensation = doubles("exposureCompensationSupport")
+                ?: listOf(-2.0, -1.7, -1.3, -1.0, -0.7, -0.3, 0.0, 0.3, 0.7, 1.0, 1.3, 1.7, 2.0),
+            iso = ints("isoSupport")?.filter { it > 0 }?.takeIf { it.size > 1 }
+                ?: listOf(100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600),
+            shutter = doubles("shutterSpeedSupport")?.filter { it > 0 }?.takeIf { it.size > 1 } ?: S_SHUTTER,
+            whiteBalance = strings("whiteBalanceSupport")?.filter { it != "_colorTemperature" }
+                ?: listOf("auto", "daylight", "shade", "cloudy-daylight", "incandescent", "_warmWhiteFluorescent",
+                    "_dayLightFluorescent", "_dayWhiteFluorescent", "fluorescent", "_bulbFluorescent"),
+            filter = strings("_filterSupport") ?: listOf("off", "DR Comp", "Noise Reduction", "hdr"),
+        )
+    }
+
+    /** Sets one exposure option; the camera may adjust others (e.g. a filter forces the auto program). */
+    fun setOption(name: String, value: Any) {
+        command("camera.setOptions", JSONObject().put("options", JSONObject().put(name, value)))
+    }
+
+    /**
+     * Switches the exposure program and sets the values it needs in one go.
+     * A filter is turned off first, because a filter forces the auto program.
+     */
+    fun setProgram(program: Int, iso: Int, shutter: Double) {
+        val o = JSONObject().put("exposureProgram", program)
+        if (program == 1 || program == 9) o.put("iso", iso)
+        if (program == 1 || program == 4) o.put("shutterSpeed", shutter)
+        if (program != 2) setOption("_filter", "off")
+        command("camera.setOptions", JSONObject().put("options", o))
+    }
+
+    /**
      * Battery level (0..1) and whether external power is connected.
      * THETA S/SC report "_batteryState": "charging" / "charged" on USB power, "disconnect" on battery.
      */
@@ -263,9 +360,12 @@ class ThetaClient(private val base: String = "http://192.168.1.1") {
         command("camera.setOptions", JSONObject().put("options", JSONObject().put("captureMode", mode)))
     }
 
-    /** Takes a picture and returns the stored file name/URL once the camera is done. */
-    fun takePicture(): String {
-        val done = waitForDone(command("camera.takePicture"))
+    /**
+     * Takes a picture and returns the stored file name/URL once the camera is done.
+     * Long exposures and HDR need a longer [timeoutMs].
+     */
+    fun takePicture(timeoutMs: Long = 60_000): String {
+        val done = waitForDone(command("camera.takePicture"), timeoutMs)
         val results = done.optJSONObject("results")
         return results?.optString("fileUrl")?.ifEmpty { null } ?: results?.optString("fileUri") ?: ""
     }

@@ -105,6 +105,32 @@
                 android:text="@string/video" />
         </RadioGroup>
 
+        <!-- Exposure bar as a 2 x 2 grid: photo mode only. -->
+        <LinearLayout
+            android:id="@+id/exposureBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/btnEv" style="@style/ExpButton" android:text="±0 EV" />
+                <Button android:id="@+id/btnWb" style="@style/ExpButton" android:text="WB Auto" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/btnFilter" style="@style/ExpButton" android:text="Filter aus" />
+                <Button android:id="@+id/btnProgram" style="@style/ExpButton" android:text="Auto" />
+            </LinearLayout>
+        </LinearLayout>
+
         <Space
             android:layout_width="0dp"
             android:layout_height="0dp"
